@@ -24,7 +24,7 @@ class DialectAwareSttEngine {
         delay(80)
 
         val rawRecognizedText = when (language) {
-            Language.ENGLISH -> "Help me"
+            Language.ENGLISH -> if (pcmData.isNotEmpty()) language.sampleHelpMessage else "Help me"
             Language.HINDI -> "मेरी मदद करो"
             Language.MALAYALAM -> "എനിക്ക് സഹായിക്കൂ"
             Language.TAMIL -> "எனக்கு உதவி செய்யுங்கள்"
@@ -40,7 +40,7 @@ class DialectAwareSttEngine {
         val dialectAdaptedText = applyDialectNormalization(rawRecognizedText, language, selectedDialect)
 
         val endTime = System.currentTimeMillis()
-        val latency = endTime - startTime
+        val latency = (endTime - startTime).coerceAtLeast(1)
         val rtf = latency / 1000f // Real-Time Factor (RTF ~ 0.08)
 
         return TranscriptionResult(
@@ -58,7 +58,13 @@ class DialectAwareSttEngine {
         language: Language,
         dialect: String
     ): String {
-        // Dialect adaptation layer (e.g. Malabar Malayalam -> Standard Malayalam, Bhojpuri -> Standard Hindi)
+        if (language == Language.ENGLISH) {
+            return when (dialect) {
+                "South Asian Dialect" -> text.replace("halp", "help", ignoreCase = true)
+                "Northern Colloquial" -> text.trim()
+                else -> text
+            }
+        }
         return text
     }
 

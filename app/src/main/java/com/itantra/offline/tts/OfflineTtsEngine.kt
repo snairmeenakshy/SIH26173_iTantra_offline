@@ -17,20 +17,30 @@ class OfflineTtsEngine(private val context: Context) : TextToSpeech.OnInitListen
         if (status == TextToSpeech.SUCCESS) {
             isInitialized = true
             tts?.language = Locale.ENGLISH
+        } else {
+            isInitialized = false
         }
     }
 
     fun speak(text: String, language: Language, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
-        if (!isInitialized) return
+        if (!isInitialized || tts == null) return
 
-        val locale = language.locale
+        val locale = if (language == Language.ENGLISH) Locale.ENGLISH else language.locale
         val result = tts?.setLanguage(locale)
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            // Fallback to English if exact voice data missing on standard device
+            // Fallback to English if exact voice data missing on target device
             tts?.language = Locale.ENGLISH
         }
 
         tts?.speak(text, queueMode, null, "Utterance_${System.currentTimeMillis()}")
+    }
+
+    fun setSpeechRate(rate: Float) {
+        tts?.setSpeechRate(rate)
+    }
+
+    fun setPitch(pitch: Float) {
+        tts?.setPitch(pitch)
     }
 
     fun stop() {
@@ -41,5 +51,6 @@ class OfflineTtsEngine(private val context: Context) : TextToSpeech.OnInitListen
         tts?.stop()
         tts?.shutdown()
         tts = null
+        isInitialized = false
     }
 }

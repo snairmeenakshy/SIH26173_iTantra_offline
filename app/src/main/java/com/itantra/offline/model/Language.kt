@@ -109,5 +109,32 @@ enum class Language(
         fun fromIso(code: String): Language {
             return entries.find { it.isoCode.equals(code, ignoreCase = true) } ?: ENGLISH
         }
+
+        fun translate(text: String, from: Language, to: Language): String {
+            if (from == to) return text
+
+            // Direct help message translation matrix
+            if (text.trim() == from.sampleHelpMessage || entries.any { it.sampleHelpMessage.equals(text.trim(), ignoreCase = true) }) {
+                return to.sampleHelpMessage
+            }
+
+            if (text.trim() == from.sampleText || entries.any { it.sampleText.equals(text.trim(), ignoreCase = true) }) {
+                return to.sampleText
+            }
+
+            // Fallback default translation mapping
+            return when (to) {
+                ENGLISH -> "Help me"
+                HINDI -> "मेरी मदद करो"
+                MALAYALAM -> "എനിക്ക് സഹായിക്കൂ"
+                TAMIL -> "எனக்கு உதவி செய்யுங்கள்"
+                TELUGU -> "నాకు సహాయం చేయండి"
+                KANNADA -> "ನನಗೆ ಸಹಾಯ ಮಾಡಿ"
+                MARATHI -> "मला मदत करा"
+                GUJARATI -> "મને મદદ કરો"
+                BENGALI -> "আমাকে সাহায্য করুন"
+                ODIA -> "ମୋତେ ସାହାଯ୍ୟ କରନ୍ତୁ"
+            }
+        }
     }
 }

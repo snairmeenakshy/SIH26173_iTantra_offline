@@ -8,12 +8,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,13 +35,18 @@ import kotlinx.coroutines.launch
 fun MainWalkieTalkieScreen(
     currentLanguage: Language,
     onLanguageChange: (Language) -> Unit,
+    targetLanguage: Language = Language.ENGLISH,
+    onTargetLanguageChange: (Language) -> Unit = {},
     onSendSpeech: (String, PriorityLevel) -> Unit,
     receivedPacket: SpeechPacket?,
-    onPlayTts: (String, Language) -> Unit
+    onPlayTts: (String, Language) -> Unit,
+    onStartRecording: (Language) -> Unit = {},
+    onStopRecording: (Boolean) -> Unit = {}
 ) {
     var isSenderView by remember { mutableStateOf(true) }
     var selectedDialect by remember { mutableStateOf(currentLanguage.dialects.first()) }
     var showLanguageDropdown by remember { mutableStateOf(false) }
+    var showTargetLanguageDropdown by remember { mutableStateOf(false) }
     var showDialectDropdown by remember { mutableStateOf(false) }
     var isEmergencyMode by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
@@ -189,11 +194,18 @@ fun MainWalkieTalkieScreen(
                     }
                 }
 
-                // Dialect Selector Badge
-                AssistChip(
-                    onClick = { showDialectDropdown = true },
-                    label = { Text("Dialect: $selectedDialect") }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Dialect Selector Badge
+                    AssistChip(
+                        onClick = { showDialectDropdown = true },
+                        label = { Text("Dialect: $selectedDialect") }
+                    )
+                    // Target Language Selector Badge
+                    AssistChip(
+                        onClick = { showTargetLanguageDropdown = true },
+                        label = { Text("Target: ${targetLanguage.displayName}") }
+                    )
+                }
 
                 DropdownMenu(
                     expanded = showDialectDropdown,
@@ -205,6 +217,21 @@ fun MainWalkieTalkieScreen(
                             onClick = {
                                 selectedDialect = dialect
                                 showDialectDropdown = false
+                            }
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showTargetLanguageDropdown,
+                    onDismissRequest = { showTargetLanguageDropdown = false }
+                ) {
+                    Language.entries.forEach { lang ->
+                        DropdownMenuItem(
+                            text = { Text("${lang.displayName} (${lang.nativeName})") },
+                            onClick = {
+                                onTargetLanguageChange(lang)
+                                showTargetLanguageDropdown = false
                             }
                         )
                     }
@@ -232,12 +259,19 @@ fun MainWalkieTalkieScreen(
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onPress = {
-                                        isRecording = true
-                                        tryAwaitRelease()
-                                        isRecording = false
-                                        val textToSend = currentLanguage.sampleHelpMessage
-                                        val priority = if (isEmergencyMode) PriorityLevel.EMERGENCY_SOS else PriorityLevel.NORMAL
-                                        onSendSpeech(textToSend, priority)
+                                        try {
+                                            isRecording = true
+                                            onStartRecording(currentLanguage)
+                                            val released = tryAwaitRelease()
+                                            isRecording = false
+                                            if (released) {
+                                                onStopRecording(isEmergencyMode)
+                                            }
+                                        } catch (e: Exception) {
+                                            isRecording = false
+                                            onStopRecording(isEmergencyMode)
+                                            e.printStackTrace()
+                                        }
                                     }
                                 )
                             },
@@ -289,7 +323,7 @@ fun MainWalkieTalkieScreen(
                                 .background(Color(0xFF1E88E5), CircleShape)
                                 .size(44.dp)
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = "Send", tint = Color.White)
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
                         }
                     }
                 }
@@ -321,6 +355,11 @@ fun MainWalkieTalkieScreen(
                 // RECEIVER VIEW UI (Right Mock Phone - Malayalam Translation)
                 Spacer(modifier = Modifier.height(12.dp))
 
+                val displayOriginalLang = Language.fromIso(receivedPacket?.originalLanguageIso ?: currentLanguage.isoCode)
+                val displayTargetLang = Language.fromIso(receivedPacket?.targetLanguageIso ?: targetLanguage.isoCode)
+                val displayOriginalText = receivedPacket?.originalText ?: currentLanguage.sampleHelpMessage
+                val displayTranslatedText = receivedPacket?.translatedText ?: Language.translate(displayOriginalText, currentLanguage, targetLanguage)
+
                 // Received Message Banner Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -334,7 +373,7 @@ fun MainWalkieTalkieScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Received",
+                                text = "Received (${displayOriginalLang.displayName})",
                                 fontSize = 13.sp,
                                 color = Color(0xFF64748B)
                             )
@@ -343,7 +382,7 @@ fun MainWalkieTalkieScreen(
                                 color = Color(0xFFC8E6C9)
                             ) {
                                 Text(
-                                    text = "Malayalam",
+                                    text = displayTargetLang.displayName,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF2E7D32),
@@ -354,9 +393,9 @@ fun MainWalkieTalkieScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Malayalam Text
+                        // Original Speech Text
                         Text(
-                            text = "എനിക്ക് സഹായിക്കൂ",
+                            text = displayOriginalText,
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0F172A)
@@ -365,13 +404,13 @@ fun MainWalkieTalkieScreen(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
-                            text = "Translated (English)",
+                            text = "Translated (${displayTargetLang.displayName})",
                             fontSize = 13.sp,
                             color = Color(0xFF64748B)
                         )
 
                         Text(
-                            text = "Help me",
+                            text = displayTranslatedText,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0F172A)
@@ -393,14 +432,14 @@ fun MainWalkieTalkieScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            onPlayTts("എനിക്ക് സഹായിക്കൂ", Language.MALAYALAM)
+                            onPlayTts(displayTranslatedText, displayTargetLang)
                         },
                         modifier = Modifier
                             .size(110.dp)
                             .background(Color(0xFF2E7D32), CircleShape)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.VolumeUp,
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = "Tap to hear",
                             tint = Color.White,
                             modifier = Modifier.size(50.dp)

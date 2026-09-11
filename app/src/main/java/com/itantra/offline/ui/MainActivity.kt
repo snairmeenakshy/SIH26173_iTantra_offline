@@ -15,6 +15,7 @@ import com.itantra.offline.model.PriorityLevel
 import com.itantra.offline.model.SpeechPacket
 import com.itantra.offline.network.P2PTransportManager
 import com.itantra.offline.stt.DialectAwareSttEngine
+import com.itantra.offline.stt.LocalSttEngine
 import com.itantra.offline.stt.SpeechReconstructionEngine
 import com.itantra.offline.tts.EmergencyAlertController
 import com.itantra.offline.tts.OfflineTtsEngine
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var vadDetector: VadDetector
     private lateinit var sttEngine: DialectAwareSttEngine
+    private lateinit var localSttEngine: LocalSttEngine
     private lateinit var speechReconstructor: SpeechReconstructionEngine
     private lateinit var ttsEngine: OfflineTtsEngine
     private lateinit var emergencyAlertController: EmergencyAlertController
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
         // Initialize offline core engines
         vadDetector = VadDetector()
         sttEngine = DialectAwareSttEngine()
+        localSttEngine = LocalSttEngine(this)
         speechReconstructor = SpeechReconstructionEngine()
         ttsEngine = OfflineTtsEngine(this)
         emergencyAlertController = EmergencyAlertController(this)
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ITantraTheme {
                 var currentLanguage by remember { mutableStateOf(Language.ENGLISH) }
+                var targetLanguage by remember { mutableStateOf(Language.ENGLISH) }
                 var receivedPacket by remember { mutableStateOf<SpeechPacket?>(null) }
 
                 LaunchedEffect(Unit) {
@@ -76,24 +80,68 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                MainWalkieTalkieScreen(
-                    currentLanguage = currentLanguage,
-                    onLanguageChange = { newLang -> currentLanguage = newLang },
-                    onSendSpeech = { textToSend, priority ->
+                var pendingPriority by remember { mutableStateOf(PriorityLevel.NORMAL) }
+
+                LaunchedEffect(Unit) {
+                    localSttEngine.onResult = { recognizedText ->
                         lifecycleScope.launch {
-                            // Run speech reconstruction check if degraded/emergency
                             val recResult = speechReconstructor.reconstructDegradedSpeech(
-                                rawFragment = textToSend,
-                                targetLanguage = currentLanguage
+                                rawFragment = recognizedText,
+                                targetLanguage = targetLanguage
+                            )
+
+                            val translatedText = Language.translate(
+                                text = recResult.reconstructedText,
+                                from = currentLanguage,
+                                to = targetLanguage
                             )
 
                             val packet = SpeechPacket(
                                 senderDeviceId = "Pixel8_ID",
                                 senderDeviceName = "Sender's Phone (Google Pixel 8)",
-                                targetLanguageIso = Language.MALAYALAM.isoCode,
+                                targetLanguageIso = targetLanguage.isoCode,
+                                originalLanguageIso = currentLanguage.isoCode,
+                                originalText = recognizedText,
+                                translatedText = translatedText,
+                                priority = if (recResult.isEmergencyAlert) PriorityLevel.EMERGENCY_SOS else pendingPriority,
+                                isEmergency = recResult.isEmergencyAlert,
+                                isSpeechDegraded = recResult.originalFragment != recResult.reconstructedText,
+                                reconstructionConfidence = recResult.confidenceScore
+                            )
+                            p2pTransportManager.sendSpeechPacket(packet)
+                        }
+                    }
+                    localSttEngine.onError = { errorMsg ->
+                        println("STT Error: $errorMsg")
+                    }
+                }
+
+                MainWalkieTalkieScreen(
+                    currentLanguage = currentLanguage,
+                    onLanguageChange = { newLang -> currentLanguage = newLang },
+                    targetLanguage = targetLanguage,
+                    onTargetLanguageChange = { newTarget -> targetLanguage = newTarget },
+                    onSendSpeech = { textToSend, priority ->
+                        lifecycleScope.launch {
+                            // Run speech reconstruction check if degraded/emergency
+                            val recResult = speechReconstructor.reconstructDegradedSpeech(
+                                rawFragment = textToSend,
+                                targetLanguage = targetLanguage
+                            )
+
+                            val translatedText = Language.translate(
+                                text = recResult.reconstructedText,
+                                from = currentLanguage,
+                                to = targetLanguage
+                            )
+
+                            val packet = SpeechPacket(
+                                senderDeviceId = "Pixel8_ID",
+                                senderDeviceName = "Sender's Phone (Google Pixel 8)",
+                                targetLanguageIso = targetLanguage.isoCode,
                                 originalLanguageIso = currentLanguage.isoCode,
                                 originalText = textToSend,
-                                translatedText = Language.MALAYALAM.sampleHelpMessage,
+                                translatedText = translatedText,
                                 priority = if (recResult.isEmergencyAlert) PriorityLevel.EMERGENCY_SOS else priority,
                                 isEmergency = recResult.isEmergencyAlert,
                                 isSpeechDegraded = recResult.originalFragment != recResult.reconstructedText,
@@ -102,9 +150,18 @@ class MainActivity : ComponentActivity() {
                             p2pTransportManager.sendSpeechPacket(packet)
                         }
                     },
+                        }
+                    },
                     receivedPacket = receivedPacket,
                     onPlayTts = { text, lang ->
                         ttsEngine.speak(text, lang)
+                    },
+                    onStartRecording = { lang ->
+                        localSttEngine.startListening(lang)
+                    },
+                    onStopRecording = { isEmergency ->
+                        pendingPriority = if (isEmergency) PriorityLevel.EMERGENCY_SOS else PriorityLevel.NORMAL
+                        localSttEngine.stopListening()
                     }
                 )
             }
@@ -132,6 +189,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         vadDetector.stopListening()
+        localSttEngine.destroy()
         ttsEngine.release()
     }
 }

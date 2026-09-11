@@ -50,56 +50,84 @@ class VadDetector {
     fun startListening(scope: CoroutineScope) {
         if (isRecording) return
         
-        audioRecord = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            sampleRate,
-            channelConfig,
-            audioFormat,
-            bufferSize * 2
-        )
+        try {
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+            val effectiveBuf = if (minBuf > 0) (minBuf * 2).coerceAtLeast(2048) else 4096
 
-        audioRecord?.startRecording()
-        isRecording = true
+            audioRecord = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                effectiveBuf
+            )
+
+            if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+                audioRecord?.release()
+                audioRecord = null
+                return
+            }
+
+            audioRecord?.startRecording()
+            isRecording = true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            isRecording = false
+            audioRecord?.release()
+            audioRecord = null
+            return
+        }
 
         recordingJob = scope.launch(Dispatchers.IO) {
             val audioChunk = ByteArray(1024)
             var currentState = SpeechState.IDLE
 
-            while (isRecording) {
-                val readBytes = audioRecord?.read(audioChunk, 0, audioChunk.size) ?: 0
-                if (readBytes > 0) {
-                    val rms = calculateRms(audioChunk, readBytes)
-                    
-                    if (rms > energyThreshold) {
-                        silenceFramesCount = 0
-                        if (currentState != SpeechState.SPEAKING) {
-                            currentState = SpeechState.SPEAKING
-                            _speechStateFlow.emit(SpeechState.SPEAKING)
-                        }
-                        _audioBufferFlow.emit(audioChunk.copyOf(readBytes))
-                    } else {
-                        silenceFramesCount++
-                        if (currentState == SpeechState.SPEAKING) {
-                            if (silenceFramesCount >= maxSilenceFramesBeforeStop) {
-                                currentState = SpeechState.STOPPAGE_DETECTED
-                                _speechStateFlow.emit(SpeechState.STOPPAGE_DETECTED)
-                                currentState = SpeechState.IDLE
-                            } else if (silenceFramesCount >= maxSilenceFramesBeforePause) {
-                                _speechStateFlow.emit(SpeechState.PAUSE_DETECTED)
+            try {
+                while (isRecording && audioRecord != null) {
+                    val readBytes = audioRecord?.read(audioChunk, 0, audioChunk.size) ?: 0
+                    if (readBytes > 0) {
+                        val rms = calculateRms(audioChunk, readBytes)
+                        
+                        if (rms > energyThreshold) {
+                            silenceFramesCount = 0
+                            if (currentState != SpeechState.SPEAKING) {
+                                currentState = SpeechState.SPEAKING
+                                _speechStateFlow.emit(SpeechState.SPEAKING)
+                            }
+                            _audioBufferFlow.emit(audioChunk.copyOf(readBytes))
+                        } else {
+                            silenceFramesCount++
+                            if (currentState == SpeechState.SPEAKING) {
+                                if (silenceFramesCount >= maxSilenceFramesBeforeStop) {
+                                    currentState = SpeechState.STOPPAGE_DETECTED
+                                    _speechStateFlow.emit(SpeechState.STOPPAGE_DETECTED)
+                                    currentState = SpeechState.IDLE
+                                } else if (silenceFramesCount >= maxSilenceFramesBeforePause) {
+                                    _speechStateFlow.emit(SpeechState.PAUSE_DETECTED)
+                                }
                             }
                         }
+                    } else if (readBytes < 0) {
+                        break
                     }
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
     }
 
     fun stopListening() {
         isRecording = false
-        recordingJob?.cancel()
-        audioRecord?.stop()
-        audioRecord?.release()
-        audioRecord = null
+        try {
+            recordingJob?.cancel()
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            audioRecord = null
+        }
     }
 
     private fun calculateRms(audioData: ByteArray, length: Int): Double {

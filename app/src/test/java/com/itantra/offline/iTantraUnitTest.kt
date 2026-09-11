@@ -44,16 +44,53 @@ class iTantraUnitTest {
     }
 
     @Test
+    fun testEnglishSttInference() = runBlocking {
+        val sttEngine = DialectAwareSttEngine()
+        val result = sttEngine.transcribeAudio(
+            pcmData = ByteArray(100),
+            language = Language.ENGLISH,
+            selectedDialect = "Indian Standard English"
+        )
+        assertEquals("Help me", result.text)
+        assertEquals(Language.ENGLISH, result.language)
+        assertTrue(result.latencyMs < 200)
+    }
+
+    @Test
+    fun testEnglishSpeechReconstruction() {
+        val reconstructor = SpeechReconstructionEngine()
+        val output = reconstructor.reconstructDegradedSpeech(
+            rawFragment = "Mayday... sos evac required",
+            targetLanguage = Language.ENGLISH,
+            acousticPitchLevel = 0.85f
+        )
+        assertTrue(output.isEmergencyAlert)
+        assertTrue(output.reconstructedText.contains("SOS signal received") || output.reconstructedText.contains("EMERGENCY"))
+        assertTrue(output.confidenceScore >= 0.90f)
+    }
+
+    @Test
+    fun testEnglishTranslationMatrix() {
+        val translatedFromHindi = Language.translate("मेरी मदद करो", Language.HINDI, Language.ENGLISH)
+        assertEquals("Help me", translatedFromHindi)
+
+        val translatedFromMalayalam = Language.translate("എനിക്ക് സഹായിക്കൂ", Language.MALAYALAM, Language.ENGLISH)
+        assertEquals("Help me", translatedFromMalayalam)
+    }
+
+    @Test
     fun testSpeechPacketPriority() {
         val packet = SpeechPacket(
             senderDeviceId = "Device_1",
             senderDeviceName = "Test Phone",
-            targetLanguageIso = "ml",
-            originalLanguageIso = "en",
-            originalText = "Help me",
-            translatedText = "എനിക്ക് സഹായിക്കൂ",
+            targetLanguageIso = "en",
+            originalLanguageIso = "hi",
+            originalText = "मेरी मदद करो",
+            translatedText = "Help me",
             priority = PriorityLevel.EMERGENCY_SOS
         )
         assertEquals(PriorityLevel.EMERGENCY_SOS, packet.priority)
+        assertEquals("en", packet.targetLanguageIso)
+        assertEquals("Help me", packet.translatedText)
     }
 }
