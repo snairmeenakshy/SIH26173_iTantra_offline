@@ -1,103 +1,189 @@
 package com.itantra.offline.stt
 
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import com.itantra.offline.model.Language
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.vosk.Recognizer
 
 /**
- * Wraps Android's native SpeechRecognizer specifically for offline, on-device usage.
+ * Fully offline Speech-To-Text engine using Vosk.
+ * All AudioRecord/Recognizer access is confined to the IO thread.
+ * Callbacks are always dispatched to the main thread.
  */
 class LocalSttEngine(private val context: Context) {
 
-    private var speechRecognizer: SpeechRecognizer? = null
-    
     var onResult: ((String) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
     var onPartialResult: ((String) -> Unit)? = null
+    var onStatusChange: ((String) -> Unit)? = null
 
-    init {
-        setupRecognizer()
-    }
+    private val sampleRate = 16000
+    private val scope = CoroutineScope(Dispatchers.IO)
 
-    private fun setupRecognizer() {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            // Attempt to create on-device recognizer if on Android 12+
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                speechRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            } else {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            }
+    // Guarded: only accessed from IO thread (inside scope.launch blocks)
+    private var recognizer: Recognizer? = null
+    private var audioRecord: AudioRecord? = null
+    private var recordingJob: Job? = null
 
-            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-
-                override fun onError(error: Int) {
-                    val message = when (error) {
-                        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                        SpeechRecognizer.ERROR_CLIENT -> "Client side error"
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Insufficient permissions"
-                        SpeechRecognizer.ERROR_NETWORK -> "Network error (Offline mode required)"
-                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
-                        SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized"
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy"
-                        SpeechRecognizer.ERROR_SERVER -> "Server error"
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech input detected"
-                        else -> "Unknown error"
-                    }
-                    onError?.invoke(message)
-                }
-
-                override fun onResults(results: Bundle?) {
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    if (!matches.isNullOrEmpty()) {
-                        onResult?.invoke(matches[0])
-                    } else {
-                        onError?.invoke("No text recognized")
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    if (!matches.isNullOrEmpty()) {
-                        onPartialResult?.invoke(matches[0])
-                    }
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-        }
-    }
+    @Volatile private var isListening = false
 
     fun startListening(language: Language) {
-        if (speechRecognizer == null) {
-            onError?.invoke("Speech recognition not available")
+        // Cancel any active session first (fire-and-forget; new job waits for it)
+        val prevJob = recordingJob
+        scope.launch {
+            prevJob?.cancelAndJoin()
+
+            withContext(Dispatchers.Main) { onStatusChange?.invoke("Preparing model…") }
+
+            val supportedLanguage = when (language) {
+                Language.HINDI, Language.MALAYALAM -> language
+                else -> Language.ENGLISH
+            }
+
+            val model = VoskModelManager.getModel(
+                context = context,
+                language = supportedLanguage,
+                onProgress = { downloaded, total ->
+                    if (total > 0) {
+                        val pct = (downloaded * 100 / total).toInt()
+                        scope.launch(Dispatchers.Main) {
+                            onStatusChange?.invoke("Downloading model… $pct%")
+                        }
+                    }
+                }
+            )
+
+            if (model == null) {
+                withContext(Dispatchers.Main) {
+                    onError?.invoke("Model unavailable. Check internet for first-time download.")
+                    onStatusChange?.invoke("Model download failed")
+                }
+                return@launch
+            }
+
+            try {
+                recognizer = Recognizer(model, sampleRate.toFloat())
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onError?.invoke("Recognizer init failed: ${e.message}")
+                    onStatusChange?.invoke("Error")
+                }
+                return@launch
+            }
+
+            startAudioCapture()
+        }.also { recordingJob = it }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun startAudioCapture() {
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufferSize = maxOf(minBuf * 2, 4096)
+
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferSize
+        )
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            withContext(Dispatchers.Main) {
+                onError?.invoke("Microphone unavailable")
+            }
             return
         }
-        
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            // Force it to stay strictly local on device
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+
+        audioRecord = record
+        isListening = true
+        record.startRecording()
+
+        withContext(Dispatchers.Main) { onStatusChange?.invoke("Listening…") }
+
+        val chunk = ShortArray(bufferSize / 2)
+        try {
+            while (isListening) {
+                val read = record.read(chunk, 0, chunk.size)
+                if (read > 0) {
+                    val rec = recognizer ?: break
+                    if (rec.acceptWaveForm(chunk, read)) {
+                        val text = parseResult(rec.result)
+                        if (text.isNotBlank()) {
+                            withContext(Dispatchers.Main) { onResult?.invoke(text) }
+                        }
+                    } else {
+                        val partial = parsePartial(rec.partialResult)
+                        if (partial.isNotBlank()) {
+                            withContext(Dispatchers.Main) { onPartialResult?.invoke(partial) }
+                        }
+                    }
+                } else if (read < 0) {
+                    break
+                }
+            }
+        } catch (e: Exception) {
+            if (isListening) {
+                withContext(Dispatchers.Main) { onError?.invoke("Recording error: ${e.message}") }
+            }
+        } finally {
+            // Always clean up AudioRecord on the IO thread where it was used
+            try { record.stop() } catch (_: Exception) {}
+            try { record.release() } catch (_: Exception) {}
+            audioRecord = null
         }
-        speechRecognizer?.startListening(intent)
     }
 
     fun stopListening() {
-        speechRecognizer?.stopListening()
+        isListening = false
+        scope.launch {
+            // Wait for the recording loop to fully exit before touching the recognizer
+            recordingJob?.cancelAndJoin()
+
+            val finalText = try {
+                recognizer?.let { parseResult(it.finalResult) } ?: ""
+            } catch (_: Exception) { "" }
+
+            try { recognizer?.close() } catch (_: Exception) {}
+            recognizer = null
+
+            withContext(Dispatchers.Main) {
+                if (finalText.isNotBlank()) onResult?.invoke(finalText)
+                onStatusChange?.invoke("Tap and hold to speak")
+            }
+        }
     }
 
     fun destroy() {
-        speechRecognizer?.destroy()
+        isListening = false
+        scope.launch {
+            recordingJob?.cancelAndJoin()
+            try { recognizer?.close() } catch (_: Exception) {}
+            recognizer = null
+            VoskModelManager.releaseAll()
+        }
     }
+
+    private fun parseResult(json: String): String = try {
+        JSONObject(json).optString("text", "").trim()
+    } catch (_: Exception) { "" }
+
+    private fun parsePartial(json: String): String = try {
+        JSONObject(json).optString("partial", "").trim()
+    } catch (_: Exception) { "" }
 }

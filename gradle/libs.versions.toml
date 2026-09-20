@@ -8,9 +8,11 @@ composeBom = "2024.05.00"
 navigationCompose = "2.7.7"
 coroutines = "1.8.0"
 junit = "4.13.2"
+vosk = "0.3.47"
 
 [libraries]
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref = "vosk" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }

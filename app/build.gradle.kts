@@ -46,6 +46,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            // Vosk AAR bundles native .so — allow duplicates across ABIs
+            pickFirsts += listOf("lib/x86/libvosk.so", "lib/x86_64/libvosk.so",
+                                 "lib/armeabi-v7a/libvosk.so", "lib/arm64-v8a/libvosk.so")
+        }
     }
 }
 
@@ -61,6 +66,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.vosk.android)
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)
